@@ -25,6 +25,7 @@ const textToSpeechService = require('./src/services/textToSpeechService')
 const aiService = require('./src/services/aiService')
 const { isSameLanguage } = require('./src/utils/languageCodeMapper')
 const { shouldTranslateInterim } = require('./src/services/interimTranslationThrottle')
+const { createFinalDedupe } = require('./src/services/finalTranscriptDedupe')
 const { startMetering, reconcileMetering, stopMetering } = require('./src/services/balanceMeter')
 const stripeService = require('./src/services/stripeService')
 const app = express()
@@ -128,7 +129,7 @@ registerActiveConnections(activeConnections)
 let audioChunkCounter = 0
 const streamingSessions = new Map() // Track streaming sessions per socket
 const sessionTranscripts = new Map() // Accumulate transcripts for the current session per socket
-const processedTranscripts = new Map() // Track processed transcripts to prevent duplicates
+const finalDedupe = createFinalDedupe() // Prevents one utterance being translated twice
 const restartingStreams = new Map() // Track sockets that are currently restarting their stream
 const audioBufferDuringRestart = new Map() // Buffer audio during stream restart
 const currentBubbleIds = new Map() // Track current bubbleId per socket (updated by incoming audio)
@@ -272,35 +273,6 @@ function cleanupContentHashes(socketId) {
     contentHashes.delete(socketId);
 }
 
-function isDuplicateFinal(socketId, bubbleId, transcript) {
-    const trimmed = (transcript || '').trim();
-    if (!trimmed) {
-        return true;
-    }
-
-    const contentHash = generateContentHash(trimmed);
-    const dedupeKey = bubbleId
-        ? `${socketId}:${bubbleId}:${contentHash}`
-        : `${socketId}:text:${contentHash}`;
-
-    const processedAt = processedTranscripts.get(dedupeKey);
-    return !!(processedAt && (Date.now() - processedAt) < CONTENT_HASH_EXPIRY);
-}
-
-function recordProcessedFinal(socketId, bubbleId, transcript) {
-    const trimmed = (transcript || '').trim();
-    if (!trimmed) {
-        return;
-    }
-
-    const contentHash = generateContentHash(trimmed);
-    const dedupeKey = bubbleId
-        ? `${socketId}:${bubbleId}:${contentHash}`
-        : `${socketId}:text:${contentHash}`;
-
-    processedTranscripts.set(dedupeKey, Date.now());
-}
-
 function getSessionConnectionIds(sessionCode) {
     return Array.from(activeConnections.entries())
         .filter(([_, conn]) => conn.sessionCode === sessionCode)
@@ -336,8 +308,8 @@ async function processFinalTranscript({ socket, transcript, sourceLanguage, bubb
         return { processed: false, reason: 'empty' };
     }
 
-    if (isDuplicateFinal(socket.id, bubbleId, trimmed)) {
-        logger.debug({
+    if (finalDedupe.isDuplicate({ socketId: socket.id, bubbleId, transcript: trimmed, origin })) {
+        logger.info({
             socketId: socket.id,
             bubbleId: bubbleId || 'none',
             origin,
@@ -351,7 +323,7 @@ async function processFinalTranscript({ socket, transcript, sourceLanguage, bubb
     // Join bubbles with newlines so history/PDF stay readable as one phrase per line.
     const currentText = sessionTranscripts.get(socket.id) || '';
     sessionTranscripts.set(socket.id, currentText + (currentText ? '\n- ' : '') + trimmed);
-    recordProcessedFinal(socket.id, bubbleId, trimmed);
+    finalDedupe.record({ socketId: socket.id, bubbleId, transcript: trimmed, origin });
 
     const currentConnection = activeConnections.get(socket.id);
     if (!currentConnection?.sessionCode) {
@@ -1180,6 +1152,7 @@ io.on('connection', async (socket) => {
             lastInterimBySocket.delete(socketId);
             currentBubbleIds.delete(socketId);
             cleanupContentHashes(socketId);
+            finalDedupe.clearSocket(socketId);
             if (messageQueue) {
                 messageQueue.cleanupListener(socketId);
             }
@@ -1822,12 +1795,7 @@ io.on('connection', async (socket) => {
         }
 
         // Clean up processed transcripts for this socket
-        const socketPrefix = `${socket.id}:`;
-        for (const [key, _] of processedTranscripts.entries()) {
-            if (key.startsWith(socketPrefix)) {
-                processedTranscripts.delete(key);
-            }
-        }
+        finalDedupe.clearSocket(socket.id);
 
         if (connection) {
             const sessionDuration = Date.now() - connection.lastActivity
@@ -1890,6 +1858,7 @@ setInterval(() => {
             audioBufferDuringRestart.delete(socketId);
             lastInterimBySocket.delete(socketId);
             currentBubbleIds.delete(socketId);
+            finalDedupe.clearSocket(socketId);
             interimTranslationThrottle.delete(socketId);
             if (typingIndicatorTimeouts.has(socketId)) {
                 clearTimeout(typingIndicatorTimeouts.get(socketId));
@@ -2220,19 +2189,9 @@ const startServer = async () => {
         }
 
         setInterval(() => {
-            const now = Date.now()
-            let cleanedCount = 0
-            for (const [key, timestamp] of processedTranscripts.entries()) {
-                if (now - timestamp > 10 * 60 * 1000) {
-                    processedTranscripts.delete(key)
-                    cleanedCount++
-                }
-            }
-
             logger.info({
                 activeConnections: activeConnections.size,
-                processedTranscripts: processedTranscripts.size,
-                cleanedTranscripts: cleanedCount,
+                trackedFinalTranscripts: finalDedupe.size(),
             }, 'Connection statistics')
         }, 5 * 60 * 1000)
 
