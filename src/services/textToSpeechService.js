@@ -2,6 +2,69 @@ const fs = require('fs');
 const textToSpeech = require('@google-cloud/text-to-speech');
 const config = require('../config');
 
+// Preferred voice per TTS language. Deep male voices are preferred for a more
+// commanding tone; th-TH and af-ZA only offer female voices (no male voice exists).
+// `ssmlGender` is metadata for the no-name fallback only: it is never sent
+// alongside a named voice (see buildVoiceParams).
+const VOICES = {
+  'ar-XA': { name: 'ar-XA-Wavenet-C', ssmlGender: 'MALE' },
+  'bn-IN': { name: 'bn-IN-Wavenet-B', ssmlGender: 'MALE' },
+  'bg-BG': { name: 'bg-BG-Standard-A', ssmlGender: 'MALE' },
+  'ca-ES': { name: 'ca-ES-Standard-A', ssmlGender: 'MALE' },
+  'cmn-CN': { name: 'cmn-CN-Wavenet-C', ssmlGender: 'MALE' },
+  'cmn-TW': { name: 'cmn-TW-Wavenet-C', ssmlGender: 'MALE' },
+  'yue-HK': { name: 'yue-HK-Standard-B', ssmlGender: 'MALE' },
+  'cs-CZ': { name: 'cs-CZ-Wavenet-A', ssmlGender: 'MALE' },
+  'da-DK': { name: 'da-DK-Neural2-C', ssmlGender: 'MALE' },
+  'nl-BE': { name: 'nl-BE-Wavenet-B', ssmlGender: 'MALE' },
+  'nl-NL': { name: 'nl-NL-Wavenet-C', ssmlGender: 'MALE' },
+  'en-AU': { name: 'en-AU-Neural2-D', ssmlGender: 'MALE' },
+  'en-GB': { name: 'en-GB-Neural2-D', ssmlGender: 'MALE' },
+  'en-US': { name: 'en-US-Neural2-J', ssmlGender: 'MALE' },
+  'et-EE': { name: 'et-EE-Standard-A', ssmlGender: 'MALE' },
+  'fil-PH': { name: 'fil-PH-Wavenet-D', ssmlGender: 'MALE' },
+  'fi-FI': { name: 'fi-FI-Wavenet-A', ssmlGender: 'MALE' },
+  'fr-CA': { name: 'fr-CA-Neural2-D', ssmlGender: 'MALE' },
+  'fr-FR': { name: 'fr-FR-Neural2-D', ssmlGender: 'MALE' },
+  'gl-ES': { name: 'gl-ES-Standard-A', ssmlGender: 'MALE' },
+  'de-DE': { name: 'de-DE-Neural2-D', ssmlGender: 'MALE' },
+  'el-GR': { name: 'el-GR-Wavenet-A', ssmlGender: 'MALE' },
+  'gu-IN': { name: 'gu-IN-Wavenet-B', ssmlGender: 'MALE' },
+  'he-IL': { name: 'he-IL-Wavenet-D', ssmlGender: 'MALE' },
+  'hi-IN': { name: 'hi-IN-Neural2-B', ssmlGender: 'MALE' },
+  'hu-HU': { name: 'hu-HU-Wavenet-A', ssmlGender: 'MALE' },
+  'is-IS': { name: 'is-IS-Standard-A', ssmlGender: 'MALE' },
+  'id-ID': { name: 'id-ID-Wavenet-C', ssmlGender: 'MALE' },
+  'it-IT': { name: 'it-IT-Neural2-C', ssmlGender: 'MALE' },
+  'ja-JP': { name: 'ja-JP-Neural2-D', ssmlGender: 'MALE' },
+  'kn-IN': { name: 'kn-IN-Wavenet-B', ssmlGender: 'MALE' },
+  'ko-KR': { name: 'ko-KR-Neural2-C', ssmlGender: 'MALE' },
+  'lv-LV': { name: 'lv-LV-Standard-A', ssmlGender: 'MALE' },
+  'lt-LT': { name: 'lt-LT-Standard-A', ssmlGender: 'MALE' },
+  'ms-MY': { name: 'ms-MY-Wavenet-D', ssmlGender: 'MALE' },
+  'ml-IN': { name: 'ml-IN-Wavenet-D', ssmlGender: 'MALE' },
+  'mr-IN': { name: 'mr-IN-Wavenet-B', ssmlGender: 'MALE' },
+  'nb-NO': { name: 'nb-NO-Wavenet-D', ssmlGender: 'MALE' },
+  'pl-PL': { name: 'pl-PL-Wavenet-C', ssmlGender: 'MALE' },
+  'pt-BR': { name: 'pt-BR-Neural2-B', ssmlGender: 'MALE' },
+  'pt-PT': { name: 'pt-PT-Wavenet-D', ssmlGender: 'MALE' },
+  'pa-IN': { name: 'pa-IN-Wavenet-D', ssmlGender: 'MALE' },
+  'ro-RO': { name: 'ro-RO-Wavenet-A', ssmlGender: 'MALE' },
+  'ru-RU': { name: 'ru-RU-Wavenet-D', ssmlGender: 'MALE' },
+  'sr-RS': { name: 'sr-RS-Standard-A', ssmlGender: 'MALE' },
+  'sk-SK': { name: 'sk-SK-Wavenet-A', ssmlGender: 'MALE' },
+  'es-ES': { name: 'es-ES-Neural2-F', ssmlGender: 'MALE' },
+  'es-US': { name: 'es-US-Neural2-C', ssmlGender: 'MALE' },
+  'sv-SE': { name: 'sv-SE-Wavenet-C', ssmlGender: 'MALE' },
+  'ta-IN': { name: 'ta-IN-Wavenet-D', ssmlGender: 'MALE' },
+  'te-IN': { name: 'te-IN-Standard-B', ssmlGender: 'MALE' },
+  'th-TH': { name: 'th-TH-Neural2-C', ssmlGender: 'FEMALE' },
+  'tr-TR': { name: 'tr-TR-Wavenet-E', ssmlGender: 'MALE' },
+  'uk-UA': { name: 'uk-UA-Wavenet-A', ssmlGender: 'MALE' },
+  'vi-VN': { name: 'vi-VN-Neural2-D', ssmlGender: 'MALE' },
+  'af-ZA': { name: 'af-ZA-Standard-A', ssmlGender: 'FEMALE' },
+};
+
 class TextToSpeechService {
   constructor() {
     this.projectId = config.GOOGLE_CLOUD_PROJECT_ID;
@@ -251,71 +314,17 @@ class TextToSpeechService {
   }
 
   /**
-   * Get deep, authoritative male voice for a language
-   * Uses deeper voice variants and lower pitch for a more commanding tone
+   * Voice selection for a TTS language code.
+   * A named voice fully determines the voice, so ssmlGender is deliberately
+   * omitted: Google rejects the whole request with INVALID_ARGUMENT when the
+   * requested gender disagrees with the named voice.
    */
-  getVoiceConfig(languageCode) {
-    // Deep male voices - using variants known to be deeper/more authoritative
-    const deepMaleVoices = {
-      'ar-XA': { name: 'ar-XA-Wavenet-C', ssmlGender: 'MALE' },
-      'bn-IN': { name: 'bn-IN-Wavenet-B', ssmlGender: 'MALE' },
-      'bg-BG': { name: 'bg-BG-Standard-A', ssmlGender: 'MALE' },
-      'ca-ES': { name: 'ca-ES-Standard-A', ssmlGender: 'MALE' },
-      'cmn-CN': { name: 'cmn-CN-Wavenet-C', ssmlGender: 'MALE' },
-      'cmn-TW': { name: 'cmn-TW-Wavenet-C', ssmlGender: 'MALE' },
-      'yue-HK': { name: 'yue-HK-Standard-B', ssmlGender: 'MALE' },
-      'cs-CZ': { name: 'cs-CZ-Wavenet-A', ssmlGender: 'MALE' },
-      'da-DK': { name: 'da-DK-Neural2-C', ssmlGender: 'MALE' },
-      'nl-BE': { name: 'nl-BE-Wavenet-B', ssmlGender: 'MALE' },
-      'nl-NL': { name: 'nl-NL-Wavenet-C', ssmlGender: 'MALE' },
-      'en-AU': { name: 'en-AU-Neural2-D', ssmlGender: 'MALE' },
-      'en-GB': { name: 'en-GB-Neural2-D', ssmlGender: 'MALE' },
-      'en-US': { name: 'en-US-Neural2-J', ssmlGender: 'MALE' },
-      'et-EE': { name: 'et-EE-Standard-A', ssmlGender: 'MALE' },
-      'fil-PH': { name: 'fil-PH-Wavenet-D', ssmlGender: 'MALE' },
-      'fi-FI': { name: 'fi-FI-Wavenet-A', ssmlGender: 'MALE' },
-      'fr-CA': { name: 'fr-CA-Neural2-D', ssmlGender: 'MALE' },
-      'fr-FR': { name: 'fr-FR-Neural2-D', ssmlGender: 'MALE' },
-      'gl-ES': { name: 'gl-ES-Standard-A', ssmlGender: 'MALE' },
-      'de-DE': { name: 'de-DE-Neural2-D', ssmlGender: 'MALE' },
-      'el-GR': { name: 'el-GR-Wavenet-A', ssmlGender: 'MALE' },
-      'gu-IN': { name: 'gu-IN-Wavenet-B', ssmlGender: 'MALE' },
-      'he-IL': { name: 'he-IL-Wavenet-D', ssmlGender: 'MALE' },
-      'hi-IN': { name: 'hi-IN-Neural2-D', ssmlGender: 'MALE' },
-      'hu-HU': { name: 'hu-HU-Wavenet-A', ssmlGender: 'MALE' },
-      'is-IS': { name: 'is-IS-Standard-A', ssmlGender: 'MALE' },
-      'id-ID': { name: 'id-ID-Wavenet-C', ssmlGender: 'MALE' },
-      'it-IT': { name: 'it-IT-Neural2-C', ssmlGender: 'MALE' },
-      'ja-JP': { name: 'ja-JP-Neural2-D', ssmlGender: 'MALE' },
-      'kn-IN': { name: 'kn-IN-Wavenet-B', ssmlGender: 'MALE' },
-      'ko-KR': { name: 'ko-KR-Neural2-C', ssmlGender: 'MALE' },
-      'lv-LV': { name: 'lv-LV-Standard-A', ssmlGender: 'MALE' },
-      'lt-LT': { name: 'lt-LT-Standard-A', ssmlGender: 'MALE' },
-      'ms-MY': { name: 'ms-MY-Wavenet-D', ssmlGender: 'MALE' },
-      'ml-IN': { name: 'ml-IN-Wavenet-D', ssmlGender: 'MALE' },
-      'mr-IN': { name: 'mr-IN-Wavenet-C', ssmlGender: 'MALE' },
-      'nb-NO': { name: 'nb-NO-Wavenet-D', ssmlGender: 'MALE' },
-      'pl-PL': { name: 'pl-PL-Wavenet-C', ssmlGender: 'MALE' },
-      'pt-BR': { name: 'pt-BR-Neural2-B', ssmlGender: 'MALE' },
-      'pt-PT': { name: 'pt-PT-Wavenet-D', ssmlGender: 'MALE' },
-      'pa-IN': { name: 'pa-IN-Wavenet-D', ssmlGender: 'MALE' },
-      'ro-RO': { name: 'ro-RO-Wavenet-A', ssmlGender: 'MALE' },
-      'ru-RU': { name: 'ru-RU-Wavenet-D', ssmlGender: 'MALE' },
-      'sr-RS': { name: 'sr-RS-Standard-A', ssmlGender: 'MALE' },
-      'sk-SK': { name: 'sk-SK-Wavenet-A', ssmlGender: 'MALE' },
-      'es-ES': { name: 'es-ES-Neural2-F', ssmlGender: 'MALE' },
-      'es-US': { name: 'es-US-Neural2-C', ssmlGender: 'MALE' },
-      'sv-SE': { name: 'sv-SE-Wavenet-C', ssmlGender: 'MALE' },
-      'ta-IN': { name: 'ta-IN-Wavenet-D', ssmlGender: 'MALE' },
-      'te-IN': { name: 'te-IN-Standard-B', ssmlGender: 'MALE' },
-      'th-TH': { name: 'th-TH-Neural2-C', ssmlGender: 'MALE' },
-      'tr-TR': { name: 'tr-TR-Wavenet-E', ssmlGender: 'MALE' },
-      'uk-UA': { name: 'uk-UA-Wavenet-A', ssmlGender: 'MALE' },
-      'vi-VN': { name: 'vi-VN-Neural2-D', ssmlGender: 'MALE' },
-      'af-ZA': { name: 'af-ZA-Standard-A', ssmlGender: 'MALE' },
-    };
-
-    return deepMaleVoices[languageCode] || { name: null, ssmlGender: 'MALE' };
+  buildVoiceParams(languageCode) {
+    const voice = VOICES[languageCode];
+    if (voice && voice.name) {
+      return { languageCode, name: voice.name };
+    }
+    return { languageCode, ssmlGender: 'MALE' };
   }
 
   /**
@@ -333,17 +342,13 @@ class TextToSpeechService {
         throw new Error(`Language ${languageCode} is not supported for text-to-speech`);
       }
 
-      const voiceConfig = this.getVoiceConfig(ttsLanguageCode);
+      const voiceParams = this.buildVoiceParams(ttsLanguageCode);
       
-      console.log(`🔊 TTS: Synthesizing "${text.substring(0, 50)}..." in ${ttsLanguageCode} using ${voiceConfig.name || 'default voice'}`);
+      console.log(`🔊 TTS: Synthesizing "${text.substring(0, 50)}..." in ${ttsLanguageCode} using ${voiceParams.name || 'default voice'}`);
 
       const request = {
         input: { text },
-        voice: {
-          languageCode: ttsLanguageCode,
-          ...(voiceConfig.name && { name: voiceConfig.name }),
-          ssmlGender: voiceConfig.ssmlGender
-        },
+        voice: voiceParams,
         audioConfig: {
           audioEncoding: 'MP3',
           speakingRate: 1,
@@ -374,4 +379,5 @@ class TextToSpeechService {
 }
 
 module.exports = new TextToSpeechService();
+module.exports.voices = VOICES;
 
